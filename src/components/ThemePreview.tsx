@@ -3,6 +3,7 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  ExternalLink,
   Eye,
   EyeOff,
   Film,
@@ -15,7 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { PREVIEW_CATEGORIES, PREVIEW_POSTS } from '../data/previewPosts';
-import { ACCENT_PRESETS, type PreviewPost, type ThemeConfig } from '../types/theme';
+import {
+  ACCENT_PRESETS,
+  AD_PLACEMENT_LABELS,
+  type AdPlacement,
+  type PreviewPost,
+  type ThemeConfig,
+} from '../types/theme';
 
 interface ThemePreviewProps {
   config: ThemeConfig;
@@ -94,6 +101,72 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
   };
 
   const isMobile = deviceMode === 'mobile';
+
+  const renderPreviewAds = (placement: AdPlacement) => {
+    if (!config.ads.globalEnabled) return null;
+
+    const showDirectLink =
+      config.ads.directLink.enabled &&
+      config.ads.directLink.url.trim().length > 0 &&
+      config.ads.directLink.placements.includes(placement);
+
+    const activeUnits = config.ads.units.filter(
+      (u) => u.enabled && u.placement === placement && u.code.trim().length > 0
+    );
+
+    if (!showDirectLink && activeUnits.length === 0) return null;
+
+    return (
+      <div className="space-y-2.5 my-3">
+        {showDirectLink && (
+          <div className="rounded-lg border border-white/10 bg-[#131318] p-2.5 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase tracking-wider text-zinc-500">
+                {labels.adLabel} · {AD_PLACEMENT_LABELS[placement]}
+              </div>
+              <div className="text-xs font-medium text-zinc-200 truncate">
+                Adsterra Direct Link CTA
+              </div>
+            </div>
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-zinc-950 shrink-0"
+              style={{ backgroundColor: accent.primary }}
+            >
+              <span>{config.ads.directLink.ctaText || 'Watch Full HD Stream'}</span>
+              <ExternalLink className="w-3 h-3" />
+            </span>
+          </div>
+        )}
+
+        {activeUnits.map((unit) => (
+          <div
+            key={unit.id}
+            className="rounded-lg border border-white/10 bg-[#131318] px-4 py-3 text-center"
+          >
+            <div className="text-[10px] uppercase tracking-widest text-zinc-500 mb-1">
+              {labels.adLabel} · {unit.type === 'native' ? 'Native Grid' : 'Display Banner'}
+            </div>
+            <div className="text-xs font-medium text-zinc-200">
+              {unit.name} ({unit.sizeLabel || 'Responsive'})
+            </div>
+            <div className="text-[11px] text-zinc-500 mt-0.5">
+              Adsterra {AD_PLACEMENT_LABELS[placement]} unit active in exported XML
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const hasHeaderCustomAds =
+    config.ads.globalEnabled &&
+    ((config.ads.directLink.enabled && config.ads.directLink.placements.includes('header')) ||
+      config.ads.units.some((u) => u.enabled && u.placement === 'header' && u.code.trim()));
+
+  const hasSidebarCustomAds =
+    config.ads.globalEnabled &&
+    ((config.ads.directLink.enabled && config.ads.directLink.placements.includes('sidebar')) ||
+      config.ads.units.some((u) => u.enabled && u.placement === 'sidebar' && u.code.trim()));
 
   return (
     <div className="flex justify-center w-full">
@@ -316,7 +389,8 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
 
         {/* Main Content Area */}
         <div className={`flex-1 p-4 ${isMobile ? 'pb-20' : 'p-6'}`}>
-          {config.preserveAdSlots && (
+          {renderPreviewAds('header')}
+          {config.preserveAdSlots && !hasHeaderCustomAds && (
             <div className="mb-5 rounded-lg border border-white/10 bg-[#131318] px-4 py-2.5 text-center">
               <div className="text-[10px] uppercase tracking-widest text-zinc-500 mb-0.5">
                 {labels.adLabel}
@@ -414,7 +488,8 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
               {/* Desktop Sidebar */}
               {!isMobile && (
                 <aside className="space-y-4">
-                  {config.preserveAdSlots && (
+                  {renderPreviewAds('sidebar')}
+                  {config.preserveAdSlots && !hasSidebarCustomAds && (
                     <div className="rounded-xl border border-white/10 bg-[#131318] p-4 text-center">
                       <div className="text-[10px] uppercase tracking-widest text-zinc-500 mb-2">
                         {labels.adLabel}
@@ -481,6 +556,8 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
                   <ChevronRight className="w-3.5 h-3.5" />
                   <span>{activePost.category}</span>
                 </div>
+
+                {renderPreviewAds('postTop')}
 
                 {/* Theater Stage */}
                 <div className="relative aspect-video rounded-xl overflow-hidden bg-black border border-white/10 mb-5">
@@ -566,6 +643,8 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
                   ))}
                 </div>
 
+                {renderPreviewAds('postBottom')}
+
                 {/* Related Grid */}
                 <div className="mt-7 pt-5 border-t border-white/10">
                   <h3 className="font-display text-sm font-bold text-white mb-3">{labels.related}</h3>
@@ -639,6 +718,7 @@ export const ThemePreview: React.FC<ThemePreviewProps> = ({
               )}
             </div>
           )}
+          {renderPreviewAds('footer')}
         </div>
 
         {/* Footer */}

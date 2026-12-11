@@ -1,4 +1,9 @@
-import { ACCENT_PRESETS, type ThemeConfig } from '../types/theme';
+import {
+  ACCENT_PRESETS,
+  type AdPlacement,
+  type ThemeConfig,
+} from '../types/theme';
+import { validateAndSanitizeAdUnit, validateExternalUrl } from '../utils/adSecurity';
 
 function escapeXml(value: string): string {
   return value
@@ -9,14 +14,71 @@ function escapeXml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function renderPlacementAdMarkup(
+  config: ThemeConfig,
+  placement: AdPlacement,
+  adLabel: string,
+  seenScriptUrls: Set<string>
+): string {
+  if (!config.ads.globalEnabled) return '';
+
+  const blocks: string[] = [];
+
+  // Direct Link CTA for this placement
+  const dl = config.ads.directLink;
+  if (dl.enabled && dl.placements.includes(placement)) {
+    const urlCheck = validateExternalUrl(dl.url);
+    if (urlCheck.valid) {
+      const ctaText = escapeXml(dl.ctaText.trim() || 'Watch Full HD Stream');
+      blocks.push(`<div class='vh-ad-slot vh-ad-${placement}'>
+  <div class='vh-ad-label'>${adLabel}</div>
+  <a class='vh-direct-cta' href='${escapeXml(urlCheck.normalized)}' rel='nofollow noopener sponsored' target='_blank'>${ctaText} &#8594;</a>
+</div>`);
+    }
+  }
+
+  // Banner & Native units assigned to this placement
+  config.ads.units
+    .filter((u) => u.enabled && u.placement === placement && u.code.trim() !== '')
+    .forEach((unit) => {
+      const sanitized = validateAndSanitizeAdUnit(unit.code, unit.type, seenScriptUrls);
+      if (sanitized.valid && sanitized.sanitizedXml) {
+        blocks.push(`<div class='vh-ad-slot vh-ad-${placement}' data-ad-unit='${escapeXml(unit.id)}'>
+  <div class='vh-ad-label'>${adLabel}</div>
+  <div class='vh-ad-inner'>${sanitized.sanitizedXml}</div>
+</div>`);
+      }
+    });
+
+  return blocks.join('\n');
+}
+
 export function generateBloggerThemeXml(config: ThemeConfig): string {
   const accent = ACCENT_PRESETS[config.accentId];
   const isBn = config.language === 'bn';
   const safeSiteName = escapeXml(config.siteName.trim() || 'Viral Link Hub');
   const safeTagline = escapeXml(
-    config.tagline.trim() || 'Curated 4K Collections, Trending Clips & Exclusive Galleries'
+    config.tagline.trim() || 'Trending 4K Collections & Exclusive Releases'
   );
-  const safeExitUrl = escapeXml(config.quickExitUrl.trim() || 'https://www.google.com');
+  const exitUrlCheck = validateExternalUrl(config.quickExitUrl);
+  const safeExitUrl = escapeXml(exitUrlCheck.valid ? exitUrlCheck.normalized : 'https://www.google.com');
+
+  const seoMetaDesc = escapeXml(
+    config.seo.metaDescription.trim() ||
+      'Curated 4K collections, trending clips, and exclusive galleries formatted for fast mobile and desktop browsing.'
+  );
+  const seoKeywords = escapeXml(config.seo.metaKeywords.trim() || '4k video hub, trending clips, curated gallery');
+  const robotsContent = escapeXml(config.seo.robotsDirective || 'noarchive,index,follow');
+  const twitterHandle = escapeXml(
+    config.seo.twitterHandle.trim()
+      ? config.seo.twitterHandle.trim().startsWith('@')
+        ? config.seo.twitterHandle.trim()
+        : `@${config.seo.twitterHandle.trim()}`
+      : ''
+  );
+  const ogFallbackCheck = validateExternalUrl(config.seo.ogDefaultImage, { allowEmpty: true });
+  const safeOgFallback = ogFallbackCheck.valid && ogFallbackCheck.normalized ? escapeXml(ogFallbackCheck.normalized) : '';
+  const safeGoogleVerify = escapeXml(config.seo.googleSiteVerification.trim());
 
   const t = {
     home: isBn ? 'হোম' : 'Home',
@@ -37,8 +99,6 @@ export function generateBloggerThemeXml(config: ThemeConfig): string {
     newer: isBn ? 'পূর্ববর্তী পোস্ট' : 'Previous Post',
     older: isBn ? 'পরবর্তী পোস্ট' : 'Next Post',
     comments: isBn ? 'মন্তব্যসমূহ' : 'Comments',
-    leaveComment: isBn ? 'আপনার মতামত লিখুন' : 'Share your comment below',
-    share: isBn ? 'শেয়ার' : 'Share',
     copyLink: isBn ? 'লিংক কপি' : 'Copy Link',
     copied: isBn ? 'লিংক কপি হয়েছে' : 'Link copied to clipboard',
     bookmark: isBn ? 'সেভ করুন' : 'Save',
@@ -50,34 +110,130 @@ export function generateBloggerThemeXml(config: ThemeConfig): string {
     ageEnter: isBn ? 'আমার বয়স ১৮+ — প্রবেশ করুন' : 'I am 18 or older — Enter',
     ageLeave: isBn ? 'প্রস্থান করুন' : 'Exit Site',
     adLabel: isBn ? 'বিজ্ঞাপন' : 'Sponsored',
-    allCategories: isBn ? 'সব ক্যাটাগরি' : 'All Categories',
     mobileServices: isBn ? 'ক্যাটাগরি' : 'Explore',
     mobileHome: isBn ? 'হোম' : 'Home',
-    mobileSaved: isBn ? 'সংরক্ষিত' : 'Saved',
   };
 
-  const headAdScripts = config.preserveAdSlots
-    ? `  <!-- Monetization & Ad Scripts (Cleaned & Deduplicated) -->
-  <script async='async' crossorigin='anonymous' src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9531931176595537'/>
-  <script async='async' custom-element='amp-ad' src='https://cdn.ampproject.org/v0/amp-ad-0.1.js'/>
-  <script async='async' custom-element='amp-auto-ads' src='https://cdn.ampproject.org/v0/amp-auto-ads-0.1.js'/>
-  <script src='https://pl30161573.effectivecpmnetwork.com/bc/17/d1/bc17d177bcada949929a7511850a6cf0.js'/>`
-    : `  <!-- Ad slots disabled in theme config; add custom scripts here if needed -->`;
+  // Deduplicate scripts across all active ad placements
+  const seenScriptUrls = new Set<string>();
 
-  const footerAdScript = config.preserveAdSlots
-    ? `  <div class='vh-ad-footer'>
-    <div class='vh-ad-label'>${t.adLabel}</div>
-    <script type='text/javascript'>
-      atOptions = {
-        'key': '36d19f913897a5c30f86205584612f58',
-        'format': 'iframe',
-        'height': 90,
-        'width': 728,
-        'params': {}
-      };
+  const headerAdsXml = renderPlacementAdMarkup(config, 'header', t.adLabel, seenScriptUrls);
+  const postTopAdsXml = renderPlacementAdMarkup(config, 'postTop', t.adLabel, seenScriptUrls);
+  const postBottomAdsXml = renderPlacementAdMarkup(config, 'postBottom', t.adLabel, seenScriptUrls);
+  const sidebarAdsXml = renderPlacementAdMarkup(config, 'sidebar', t.adLabel, seenScriptUrls);
+  const footerAdsXml = renderPlacementAdMarkup(config, 'footer', t.adLabel, seenScriptUrls);
+
+  let popunderXml = '';
+  if (config.ads.globalEnabled && config.ads.popunder.enabled && config.ads.popunder.codeOrUrl.trim()) {
+    const popRes = validateAndSanitizeAdUnit(config.ads.popunder.codeOrUrl, 'popunder', seenScriptUrls);
+    if (popRes.valid && popRes.sanitizedXml) {
+      popunderXml = `<!-- Popunder Unit -->\n${popRes.sanitizedXml}`;
+    }
+  }
+
+  let socialBarXml = '';
+  if (config.ads.globalEnabled && config.ads.socialBar.enabled && config.ads.socialBar.codeOrUrl.trim()) {
+    const sbRes = validateAndSanitizeAdUnit(config.ads.socialBar.codeOrUrl, 'socialBar', seenScriptUrls);
+    if (sbRes.valid && sbRes.sanitizedXml) {
+      socialBarXml = `<!-- Social Bar Unit -->\n${sbRes.sanitizedXml}`;
+    }
+  }
+
+  const adultMetaTags = config.seo.enableAdultRatingMeta
+    ? `  <meta content='adult' name='rating'/>
+  <meta content='RTA-5042-1996-1400-1577-RTA' name='RATING'/>`
+    : '';
+
+  const verificationMeta = safeGoogleVerify
+    ? `  <meta content='${safeGoogleVerify}' name='google-site-verification'/>`
+    : '';
+
+  const twitterMeta = twitterHandle
+    ? `  <meta content='${twitterHandle}' name='twitter:site'/>
+  <meta content='${twitterHandle}' name='twitter:creator'/>`
+    : '';
+
+  const ogFallbackMarkup = safeOgFallback
+    ? `  <b:if cond='data:blog.postImageUrl'>
+    <meta expr:content='data:blog.postImageUrl' property='og:image'/>
+    <meta expr:content='data:blog.postImageUrl' name='twitter:image'/>
+  <b:else/>
+    <meta content='${safeOgFallback}' property='og:image'/>
+    <meta content='${safeOgFallback}' name='twitter:image'/>
+  </b:if>`
+    : `  <b:if cond='data:blog.postImageUrl'>
+    <meta expr:content='data:blog.postImageUrl' property='og:image'/>
+    <meta expr:content='data:blog.postImageUrl' name='twitter:image'/>
+  </b:if>`;
+
+  const websiteJsonLd = config.seo.enableWebSiteJsonLd
+    ? `  <b:if cond='data:view.isHomepage'>
+    <script type='application/ld+json'>
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "<data:blog.title/>",
+      "description": "${seoMetaDesc}",
+      "url": "<data:blog.canonicalUrl/>",
+      "potentialAction": {
+        "@type": "SearchAction",
+        "target": "<data:blog.canonicalUrl/>search?q={search_term_string}",
+        "query-input": "required name=search_term_string"
+      }
+    }
     </script>
-    <script src='https://www.highperformanceformat.com/36d19f913897a5c30f86205584612f58/invoke.js'/>
-  </div>`
+  </b:if>`
+    : '';
+
+  const articleJsonLd = config.seo.enableArticleJsonLd
+    ? `<b:if cond='data:view.isPost'>
+<script type='application/ld+json'>
+{
+  "@context": "https://schema.org",
+  "@type": "Article",
+  "mainEntityOfPage": {
+    "@type": "WebPage",
+    "@id": "<data:post.url.canonical/>"
+  },
+  "headline": "<data:post.title/>",
+  "datePublished": "<data:post.timestampISO8601/>",
+  "dateModified": "<data:post.timestampISO8601/>",
+  "author": {
+    "@type": "Person",
+    "name": "<data:post.author.name/>"
+  },
+  "publisher": {
+    "@type": "Organization",
+    "name": "<data:blog.title/>"
+  }
+}
+</script>
+</b:if>`
+    : '';
+
+  const breadcrumbJsonLd = config.seo.enableBreadcrumbJsonLd
+    ? `<b:if cond='data:view.isPost'>
+<script type='application/ld+json'>
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {
+      "@type": "ListItem",
+      "position": 1,
+      "name": "${t.home}",
+      "item": "<data:blog.homepageUrl/>"
+    },
+    {
+      "@type": "ListItem",
+      "position": 2,
+      "name": "<data:post.title/>",
+      "item": "<data:post.url.canonical/>"
+    }
+  ]
+}
+</script>
+</b:if>`
     : '';
 
   const ageGateMarkup = config.enableAgeGate
@@ -124,47 +280,70 @@ export function generateBloggerThemeXml(config: ThemeConfig): string {
 </nav>`
     : '';
 
+  const lazyAttr = config.seo.enableLazyLoading ? ` decoding='async' loading='lazy'` : '';
+
+  const preserveWidgetWrap = (widgetMarkup: string) =>
+    config.preserveAdSlots
+      ? widgetMarkup
+      : `<!-- Blogger widget container preserved as hidden for compatibility -->\n`;
+
   return `<?xml version="1.0" encoding="UTF-8" ?>
 <!DOCTYPE html>
-<html b:css='false' b:defaultwidgetversion='2' b:layoutsVersion='3' b:responsive='true' b:templateUrl='indie.xml' b:templateVersion='2.0.0' expr:dir='data:blog.languageDirection' xmlns='http://www.w3.org/1999/xhtml' xmlns:b='http://www.google.com/2005/gml/b' xmlns:data='http://www.google.com/2005/gml/data' xmlns:expr='http://www.google.com/2005/gml/expr'>
+<html b:css='false' b:defaultwidgetversion='2' b:layoutsVersion='3' b:responsive='true' b:templateUrl='indie.xml' b:templateVersion='2.1.0' expr:dir='data:blog.languageDirection' xmlns='http://www.w3.org/1999/xhtml' xmlns:b='http://www.google.com/2005/gml/b' xmlns:data='http://www.google.com/2005/gml/data' xmlns:expr='http://www.google.com/2005/gml/expr'>
 <head>
   <meta charset='UTF-8'/>
   <meta content='width=device-width, initial-scale=1, viewport-fit=cover' name='viewport'/>
   <meta content='text/html; charset=UTF-8' http-equiv='Content-Type'/>
   <meta content='blogger' name='generator'/>
-  <meta content='adult' name='rating'/>
-  <meta content='RTA-5042-1996-1400-1577-RTA' name='RATING'/>
+  <meta content='${robotsContent}' name='robots'/>
+  <meta content='${seoKeywords}' name='keywords'/>
+${adultMetaTags}
+${verificationMeta}
   <meta content='#0A0A0D' name='theme-color'/>
-  <meta content='noarchive,index,follow' name='robots'/>
   <link expr:href='data:blog.homepageUrl + "favicon.ico"' rel='icon' type='image/x-icon'/>
   <link expr:href='data:blog.canonicalUrl' rel='canonical'/>
+  <link expr:href='data:blog.homepageUrl + "feeds/posts/default?alt=rss"' expr:title='data:blog.title + " - RSS"' rel='alternate' type='application/rss+xml'/>
 
-  <!-- Clean Dynamic Title & Meta -->
+  <!-- Clean Dynamic Title & Meta Description -->
   <b:if cond='data:view.isHomepage'>
     <title><data:blog.title/></title>
-    <meta expr:content='data:blog.metaDescription' name='description'/>
+    <b:if cond='data:blog.metaDescription'>
+      <meta expr:content='data:blog.metaDescription' name='description'/>
+      <meta expr:content='data:blog.metaDescription' property='og:description'/>
+      <meta expr:content='data:blog.metaDescription' name='twitter:description'/>
+    <b:else/>
+      <meta content='${seoMetaDesc}' name='description'/>
+      <meta content='${seoMetaDesc}' property='og:description'/>
+      <meta content='${seoMetaDesc}' name='twitter:description'/>
+    </b:if>
   <b:elseif cond='data:view.isSingleItem'/>
     <title><data:blog.pageName/> - <data:blog.title/></title>
-    <meta expr:content='data:blog.metaDescription' name='description'/>
-  <b:elseif cond='data:view.isSearch'/>
-    <title><data:blog.pageName/> - <data:blog.title/></title>
+    <b:if cond='data:blog.metaDescription'>
+      <meta expr:content='data:blog.metaDescription' name='description'/>
+      <meta expr:content='data:blog.metaDescription' property='og:description'/>
+      <meta expr:content='data:blog.metaDescription' name='twitter:description'/>
+    <b:else/>
+      <meta content='${seoMetaDesc}' name='description'/>
+      <meta content='${seoMetaDesc}' property='og:description'/>
+      <meta content='${seoMetaDesc}' name='twitter:description'/>
+    </b:if>
   <b:elseif cond='data:view.isError'/>
     <title>404 - <data:blog.title/></title>
+    <meta content='${seoMetaDesc}' name='description'/>
   <b:else/>
     <title><data:blog.pageName/> - <data:blog.title/></title>
+    <meta content='${seoMetaDesc}' name='description'/>
   </b:if>
 
-  <!-- Open Graph & Twitter -->
+  <!-- Open Graph & Twitter Cards -->
   <meta expr:content='data:blog.title' property='og:site_name'/>
   <meta expr:content='data:view.isSingleItem ? "article" : "website"' property='og:type'/>
   <meta expr:content='data:blog.canonicalUrl' property='og:url'/>
   <meta expr:content='data:view.isHomepage ? data:blog.title : data:blog.pageName' property='og:title'/>
-  <meta expr:content='data:blog.metaDescription' property='og:description'/>
-  <b:if cond='data:blog.postImageUrl'>
-    <meta expr:content='data:blog.postImageUrl' property='og:image'/>
-    <meta expr:content='data:blog.postImageUrl' name='twitter:image'/>
-  </b:if>
+  <meta expr:content='data:view.isHomepage ? data:blog.title : data:blog.pageName' name='twitter:title'/>
   <meta content='summary_large_image' name='twitter:card'/>
+${twitterMeta}
+${ogFallbackMarkup}
 
   <!-- Clean URL Parameter Stripping (?m=1) -->
   <script type='text/javascript'>
@@ -186,29 +365,12 @@ export function generateBloggerThemeXml(config: ThemeConfig): string {
   <link crossorigin='' href='https://fonts.gstatic.com' rel='preconnect'/>
   <link href='https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;display=swap' rel='stylesheet'/>
 
-${headAdScripts}
-
-  <!-- Structured Data -->
-  <b:if cond='data:view.isHomepage'>
-    <script type='application/ld+json'>
-    {
-      "@context": "https://schema.org",
-      "@type": "WebSite",
-      "name": "<data:blog.title/>",
-      "url": "<data:blog.canonicalUrl/>",
-      "potentialAction": {
-        "@type": "SearchAction",
-        "target": "<data:blog.canonicalUrl/>search?q={search_term_string}",
-        "query-input": "required name=search_term_string"
-      }
-    }
-    </script>
-  </b:if>
+${websiteJsonLd}
 
 <b:skin><![CDATA[
 /*
 Template Name: VelvetHub Pro Cinema Edition
-Version: 2.0.0
+Version: 2.1.0
 Designed for: High-Speed Dark Media & Adult Portal Blogger Sites
 */
 /* Variable definitions
@@ -297,6 +459,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   align-items: center;
   gap: 14px;
   flex-shrink: 0;
+  min-width: 0;
 }
 .vh-menu-btn {
   display: inline-flex;
@@ -308,6 +471,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   border: 1px solid var(--vh-border);
   background: var(--vh-surface);
   color: var(--vh-text);
+  flex-shrink: 0;
 }
 .vh-menu-btn:hover { border-color: var(--vh-border-hover); background: var(--vh-surface-2); }
 .vh-menu-btn svg { width: 20px; height: 20px; fill: currentColor; }
@@ -317,7 +481,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   align-items: center;
   gap: 6px;
   font-family: var(--vh-font-display);
-  font-size: 20px;
+  font-size: clamp(17px, 2vw, 20px);
   font-weight: 700;
   letter-spacing: -0.02em;
   color: #FFFFFF;
@@ -528,27 +692,57 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .vh-drawer-list li a:hover { background: var(--vh-surface-2); color: #FFFFFF; }
 .vh-drawer-count { font-size: 12px; color: #71717A; font-variant-numeric: tabular-nums; }
 
-/* ===== Main Layout Grid ===== */
+/* ===== Main Layout & Ad Containers ===== */
 .vh-main-shell {
   padding-top: 24px;
   padding-bottom: 56px;
 }
 .vh-ad-slot {
-  margin: 0 auto 22px;
+  margin: 0 auto 20px;
   padding: 12px;
   border-radius: var(--vh-radius);
   background: var(--vh-surface);
   border: 1px solid var(--vh-border);
   text-align: center;
-  overflow: hidden;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.vh-ad-postTop, .vh-ad-postBottom {
+  margin: 18px 0;
+}
+.vh-ad-inner {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.vh-ad-inner iframe, .vh-ad-inner img {
+  max-width: 100%;
 }
 .vh-ad-label {
   font-size: 11px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #52525B;
-  margin-bottom: 6px;
+  color: #71717A;
+  margin-bottom: 8px;
 }
+.vh-direct-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 20px;
+  border-radius: 8px;
+  background: var(--vh-accent);
+  color: #09090B;
+  font-family: var(--vh-font-display);
+  font-size: 14px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.vh-direct-cta:hover { background: var(--vh-accent-hover); }
+
 .vh-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 320px;
@@ -578,14 +772,14 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 }
 .vh-section-title {
   font-family: var(--vh-font-display);
-  font-size: 20px;
+  font-size: clamp(18px, 2.2vw, 22px);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: #FFFFFF;
   margin: 0;
 }
 
-/* ===== Cinema Card Grid (Index / Labels / Search) ===== */
+/* ===== Cinema Card Grid ===== */
 .vh-post-grid {
   display: grid;
   grid-template-columns: repeat(${config.gridColumnsDesktop}, minmax(0, 1fr));
@@ -606,6 +800,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   border: 1px solid var(--vh-border);
   border-radius: var(--vh-radius);
   overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: 280px;
   transition: transform 0.18s ease, border-color 0.18s ease;
 }
 .vh-card:hover {
@@ -695,7 +891,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 }
 .vh-single-title {
   font-family: var(--vh-font-display);
-  font-size: clamp(22px, 3vw, 30px);
+  font-size: clamp(21px, 3vw, 30px);
   font-weight: 700;
   line-height: 1.25;
   color: #FFFFFF;
@@ -723,8 +919,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
-  padding: 0 12px;
+  height: 36px;
+  padding: 0 14px;
   border-radius: 7px;
   border: 1px solid var(--vh-border);
   background: var(--vh-surface-2);
@@ -863,8 +1059,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 38px;
-  height: 38px;
+  min-width: 40px;
+  height: 40px;
   padding: 0 14px;
   border-radius: 8px;
   border: 1px solid var(--vh-border);
@@ -990,7 +1186,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   font-weight: 600;
 }
 .vh-btn-ghost:hover { border-color: var(--vh-border-hover); color: #FFFFFF; }
-.vh-age-note { font-size: 11.5px !important; color: #52525B !important; margin: 16px 0 0 !important; }
+.vh-age-note { font-size: 11.5px !important; color: #71717A !important; margin: 16px 0 0 !important; }
 
 /* ===== Mobile Sticky Dock (<= 768px) ===== */
 .vh-mobile-dock { display: none; }
@@ -1015,7 +1211,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
     bottom: 0;
     left: 0;
     right: 0;
-    height: 58px;
+    height: calc(58px + env(safe-area-inset-bottom));
+    padding-bottom: env(safe-area-inset-bottom);
     background: rgba(13, 13, 18, 0.96);
     backdrop-filter: blur(12px);
     border-top: 1px solid var(--vh-border);
@@ -1037,7 +1234,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   }
   .vh-dock-item svg { width: 20px; height: 20px; fill: currentColor; }
   .vh-dock-item:hover { color: var(--vh-accent); }
-  body { padding-bottom: 68px; }
+  body { padding-bottom: calc(68px + env(safe-area-inset-bottom)); }
 }
 
 /* Scroll to top */
@@ -1075,6 +1272,8 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
   z-index: 9999;
   display: none;
 }
+
+.vh-legacy-hidden { display: none !important; }
 ]]></b:skin>
 
 <b:template-skin><![CDATA[
@@ -1093,7 +1292,7 @@ ${ageGateMarkup}
       <button aria-label='Open Menu' class='vh-menu-btn' id='vhOpenDrawer' type='button'>
         <svg viewBox='0 0 24 24'><path d='M3 6h18v2H3V6zm0 5h18v2H3v-2zm0 5h18v2H3v-2z'/></svg>
       </button>
-      <b:section class='vh-header-logo' id='header' maxwidgets='1' name='Header Logo' showaddelement='yes'>
+      <b:section class='vh-header-logo' id='header' maxwidgets='3' name='Header Logo' showaddelement='yes'>
         <b:widget id='Header1' locked='true' title='${safeSiteName}' type='Header' version='2' visible='true'>
           <b:includable id='main'>
             <a class='vh-logo' expr:href='data:blog.homepageUrl'>
@@ -1102,23 +1301,27 @@ ${ageGateMarkup}
             </a>
           </b:includable>
         </b:widget>
+        <b:widget id='BlogSearch1' locked='true' title='Search' type='BlogSearch' version='2' visible='false'>
+          <b:includable id='main'>
+            <span class='vh-legacy-hidden'/>
+          </b:includable>
+        </b:widget>
+        <b:widget id='Label1' locked='false' title='Labels' type='Label' version='2' visible='false'>
+          <b:includable id='main'>
+            <span class='vh-legacy-hidden'/>
+          </b:includable>
+        </b:widget>
       </b:section>
     </div>
 
     <div class='vh-search-wrap' id='vhSearchWrap'>
-      <b:section id='search-section' maxwidgets='1' name='Search Bar' showaddelement='no'>
-        <b:widget id='BlogSearch1' locked='true' title='Search' type='BlogSearch' version='2' visible='true'>
-          <b:includable id='main'>
-            <form class='vh-search-form' expr:action='data:blog.searchUrl' method='get'>
-              <button aria-label='Search' class='vh-search-submit' type='submit'>
-                <svg viewBox='0 0 24 24'><path d='M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z'/></svg>
-              </button>
-              <input autocomplete='off' expr:value='data:view.isSearch ? data:view.search.query.escaped : ""' id='vhLiveSearchInput' name='q' placeholder='${t.searchPlaceholder}' type='text'/>
-            </form>
-            <div class='vh-search-results' id='vhSearchResults'/>
-          </b:includable>
-        </b:widget>
-      </b:section>
+      <form class='vh-search-form' expr:action='data:blog.searchUrl' method='get'>
+        <button aria-label='Search' class='vh-search-submit' type='submit'>
+          <svg viewBox='0 0 24 24'><path d='M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z'/></svg>
+        </button>
+        <input autocomplete='off' expr:value='data:view.isSearch ? data:view.search.query.escaped : ""' id='vhLiveSearchInput' name='q' placeholder='${t.searchPlaceholder}' type='text'/>
+      </form>
+      <div class='vh-search-results' id='vhSearchResults'/>
     </div>
 
     <div class='vh-header-actions'>
@@ -1153,7 +1356,7 @@ ${ageGateMarkup}
   <div class='vh-drawer-section'>
     <div class='vh-drawer-heading'>${t.categories}</div>
     <b:section id='drawer-labels' name='Drawer Categories' showaddelement='yes'>
-      <b:widget id='Label1' locked='false' title='Categories' type='Label' version='2' visible='true'>
+      <b:widget id='Label2' locked='false' title='Categories' type='Label' version='2' visible='true'>
         <b:includable id='main'>
           <ul class='vh-drawer-list'>
             <b:loop values='data:labels' var='label'>
@@ -1196,38 +1399,53 @@ ${ageGateMarkup}
           </ul>
         </b:includable>
       </b:widget>
+      <b:widget id='HTML1' locked='true' title='Legacy Notifications' type='HTML' version='2' visible='false'>
+        <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+      </b:widget>
+      <b:widget id='HTML2' locked='false' title='Legacy Brand Tag' type='HTML' version='1' visible='false'>
+        <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+      </b:widget>
     </b:section>
   </div>
 </aside>
 
 <main class='vh-container vh-main-shell'>
+  <!-- Header Ad Placement -->
+  ${headerAdsXml}
+
   <!-- Top Responsive Ad Banner Section -->
   <b:section class='vh-banner-section' id='banner' name='Top Banner &amp; Ads' showaddelement='yes'>
-    <b:widget id='HTML12' locked='false' title='Top Network Ad' type='HTML' visible='true'>
+    ${preserveWidgetWrap(`<b:widget id='HTML12' locked='false' title='Top Network Ad' type='HTML' visible='true'>
       <b:includable id='main'>
         <b:if cond='data:content != ""'>
           <div class='vh-ad-slot'>
             <div class='vh-ad-label'>${t.adLabel}</div>
-            <data:content/>
+            <div class='vh-ad-inner'><data:content/></div>
           </div>
         </b:if>
       </b:includable>
-    </b:widget>
-    <b:widget id='HTML13' locked='false' title='Leaderboard 728x90' type='HTML' visible='true'>
-      <b:includable id='main'>
-        <b:if cond='data:content != ""'>
-          <div class='vh-ad-slot'>
-            <div class='vh-ad-label'>${t.adLabel}</div>
-            <data:content/>
-          </div>
-        </b:if>
-      </b:includable>
+    </b:widget>`)}
+    <b:widget id='HTML3' locked='false' title='Legacy Banner' type='HTML' visible='false'>
+      <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
     </b:widget>
   </b:section>
 
   <div class='vh-layout'>
     <!-- Main Feed / Theater Area -->
     <b:section class='vh-main-col' id='main' name='Main Content' showaddelement='yes'>
+      <b:widget id='LinkList2' locked='false' title='Secondary Links' type='LinkList' visible='false'>
+        <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+      </b:widget>
+      ${preserveWidgetWrap(`<b:widget id='HTML13' locked='false' title='Leaderboard 728x90' type='HTML' visible='true'>
+        <b:includable id='main'>
+          <b:if cond='data:content != ""'>
+            <div class='vh-ad-slot'>
+              <div class='vh-ad-label'>${t.adLabel}</div>
+              <div class='vh-ad-inner'><data:content/></div>
+            </div>
+          </b:if>
+        </b:includable>
+      </b:widget>`)}
       <b:widget id='Blog1' locked='true' title='Blog Posts' type='Blog' version='2' visible='true'>
         <b:includable id='main' var='top'>
           <!-- Breadcrumb -->
@@ -1254,7 +1472,7 @@ ${ageGateMarkup}
                 <article class='vh-card'>
                   <a class='vh-thumb' expr:href='data:post.url' expr:title='data:post.title'>
                     <b:if cond='data:post.featuredImage'>
-                      <img expr:alt='data:post.title' expr:src='resizeImage(data:post.featuredImage, 640, "16:9")' loading='lazy'/>
+                      <img${lazyAttr} expr:alt='data:post.title' expr:src='resizeImage(data:post.featuredImage, 640, "16:9")'/>
                     <b:else/>
                       <div style='width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#181820,#0d0d12);color:#52525B;font-size:13px;font-weight:600;'>HD MEDIA</div>
                     </b:if>
@@ -1281,10 +1499,10 @@ ${ageGateMarkup}
             <!-- Clean Pagination -->
             <div class='vh-pager'>
               <b:if cond='data:newerPageUrl'>
-                <a expr:href='data:newerPageUrl'>← ${t.newer}</a>
+                <a expr:href='data:newerPageUrl'>&#8592; ${t.newer}</a>
               </b:if>
               <b:if cond='data:olderPageUrl'>
-                <a expr:href='data:olderPageUrl'>${t.loadMore} →</a>
+                <a expr:href='data:olderPageUrl'>${t.loadMore} &#8594;</a>
               </b:if>
             </div>
           <b:else/>
@@ -1304,9 +1522,15 @@ ${ageGateMarkup}
                   </div>
                 </div>
 
+                <!-- Post Top Ad Placement -->
+                ${postTopAdsXml}
+
                 <div class='vh-post-body vh-theater-stage'>
                   <data:post.body/>
                 </div>
+
+                <!-- Post Bottom Ad Placement -->
+                ${postBottomAdsXml}
 
                 <b:if cond='data:post.labels'>
                   <div class='vh-tags-row'>
@@ -1319,18 +1543,18 @@ ${ageGateMarkup}
 
                 <div class='vh-post-nav'>
                   <b:if cond='data:newerPageUrl'>
-                    <a expr:href='data:newerPageUrl'>← ${t.newer}</a>
+                    <a expr:href='data:newerPageUrl'>&#8592; ${t.newer}</a>
                   <b:else/>
-                    <span style='opacity:0.4;text-align:center;padding:12px;'>← ${t.newer}</span>
+                    <span style='opacity:0.4;text-align:center;padding:12px;'>&#8592; ${t.newer}</span>
                   </b:if>
                   <b:if cond='data:olderPageUrl'>
-                    <a expr:href='data:olderPageUrl'>${t.older} →</a>
+                    <a expr:href='data:olderPageUrl'>${t.older} &#8594;</a>
                   <b:else/>
-                    <span style='opacity:0.4;text-align:center;padding:12px;'>${t.older} →</span>
+                    <span style='opacity:0.4;text-align:center;padding:12px;'>${t.older} &#8594;</span>
                   </b:if>
                 </div>
 
-                <!-- Clean Related Posts (Zero eval/obfuscation) -->
+                <!-- Clean Related Posts -->
                 <b:if cond='data:view.isPost and data:post.labels'>
                   <div class='vh-related-wrap' id='vhRelatedWrap'>
                     <h3 class='vh-section-title' style='margin-bottom:14px;'>${t.relatedTitle}</h3>
@@ -1345,37 +1569,48 @@ ${ageGateMarkup}
                     <b:include data='post' name='commentPicker'/>
                   </div>
                 </b:if>
+
+                ${articleJsonLd}
+                ${breadcrumbJsonLd}
               </article>
             </b:loop>
           </b:if>
         </b:includable>
       </b:widget>
+      <b:widget id='HTML5' locked='true' title='Legacy Social' type='HTML' version='2' visible='false'>
+        <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+      </b:widget>
+      <b:widget id='PopularPosts3' locked='false' title='Popular Feed' type='PopularPosts' visible='false'>
+        <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+      </b:widget>
     </b:section>
 
     <!-- Sidebar -->
     <aside class='vh-sidebar'>
+      <!-- Sidebar Ad Placement -->
+      ${sidebarAdsXml}
+
       <b:section id='sidebar' name='Sidebar Widgets' preferred='yes' showaddelement='yes'>
-        <b:widget id='HTML11' locked='false' title='Sidebar Native Ad' type='HTML' visible='true'>
+        ${preserveWidgetWrap(`<b:widget id='HTML11' locked='false' title='Sidebar Native Ad' type='HTML' visible='true'>
           <b:includable id='main'>
             <b:if cond='data:content != ""'>
               <div class='vh-ad-slot' style='margin-bottom:0;'>
                 <div class='vh-ad-label'>${t.adLabel}</div>
-                <data:content/>
+                <div class='vh-ad-inner'><data:content/></div>
               </div>
             </b:if>
           </b:includable>
         </b:widget>
-
         <b:widget id='HTML9' locked='false' title='Sidebar 300x250' type='HTML' visible='true'>
           <b:includable id='main'>
             <b:if cond='data:content != ""'>
               <div class='vh-ad-slot' style='margin-bottom:0;'>
                 <div class='vh-ad-label'>${t.adLabel}</div>
-                <data:content/>
+                <div class='vh-ad-inner'><data:content/></div>
               </div>
             </b:if>
           </b:includable>
-        </b:widget>
+        </b:widget>`)}
 
         <b:widget id='PopularPosts1' locked='true' title='${t.popularTitle}' type='PopularPosts' version='2' visible='true'>
           <b:widget-settings>
@@ -1391,7 +1626,7 @@ ${ageGateMarkup}
                 <div class='vh-pop-item'>
                   <b:if cond='data:post.featuredImage'>
                     <a class='vh-pop-thumb' expr:href='data:post.url'>
-                      <img expr:alt='data:post.title' expr:src='resizeImage(data:post.featuredImage, 240, "16:9")' loading='lazy'/>
+                      <img${lazyAttr} expr:alt='data:post.title' expr:src='resizeImage(data:post.featuredImage, 240, "16:9")'/>
                     </a>
                   </b:if>
                   <a class='vh-pop-title' expr:href='data:post.url'><data:post.title/></a>
@@ -1401,25 +1636,83 @@ ${ageGateMarkup}
           </b:includable>
         </b:widget>
 
-        <b:widget id='HTML10' locked='false' title='AdSense Responsive' type='HTML' visible='true'>
+        ${preserveWidgetWrap(`<b:widget id='HTML10' locked='false' title='Sidebar Responsive Ad' type='HTML' visible='true'>
           <b:includable id='main'>
             <b:if cond='data:content != ""'>
               <div class='vh-ad-slot' style='margin-bottom:0;'>
                 <div class='vh-ad-label'>${t.adLabel}</div>
-                <data:content/>
+                <div class='vh-ad-inner'><data:content/></div>
               </div>
             </b:if>
           </b:includable>
+        </b:widget>
+        <b:widget id='AdSense1' locked='false' title='AdSense Slot 1' type='AdSense' visible='true'>
+          <b:includable id='main'><div class='widget-content'><data:adCode/></div></b:includable>
+        </b:widget>
+        <b:widget id='AdSense2' locked='false' title='AdSense Slot 2' type='AdSense' visible='true'>
+          <b:includable id='main'><div class='widget-content'><data:adCode/></div></b:includable>
+        </b:widget>`)}
+
+        <!-- Preserved Legacy Widgets (Hidden for clean layout & backward compatibility) -->
+        <b:widget id='PopularPosts2' locked='false' title='Popular Archive' type='PopularPosts' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='HTML8' locked='true' title='About Me' type='HTML' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='HTML7' locked='true' title='Follow By Email' type='HTML' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='Attribution1' locked='false' title='Attribution' type='Attribution' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='BlogArchive1' locked='false' title='Archive' type='BlogArchive' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='ReportAbuse1' locked='false' title='Report Abuse' type='ReportAbuse' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='PageList1' locked='false' title='Pages' type='PageList' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='Profile1' locked='false' title='Profile' type='Profile' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+        </b:widget>
+        <b:widget id='FeaturedPost1' locked='false' title='Featured Post' type='FeaturedPost' visible='false'>
+          <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
         </b:widget>
       </b:section>
     </aside>
   </div>
 
-  <!-- Bottom Ad Slot -->
+  <!-- Footer Ad Placement -->
+  ${footerAdsXml}
+
+  <!-- Bottom Ad Slot & Preserved Footer Widgets -->
   <b:section id='template-script' name='Footer Widgets' showaddelement='yes'>
-    <b:widget id='HTML14' locked='false' title='Footer Network Ad' type='HTML' visible='true'/>
+    ${preserveWidgetWrap(`<b:widget id='HTML14' locked='false' title='Footer Network Ad' type='HTML' visible='true'>
+      <b:includable id='main'>
+        <b:if cond='data:content != ""'>
+          <div class='vh-ad-slot'>
+            <div class='vh-ad-label'>${t.adLabel}</div>
+            <div class='vh-ad-inner'><data:content/></div>
+          </div>
+        </b:if>
+      </b:includable>
+    </b:widget>`)}
+    <b:widget id='HTML4' locked='false' title='Legacy Script' type='HTML' visible='false'>
+      <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+    </b:widget>
+    <b:widget id='ContactForm1' locked='false' title='Contact Form' type='ContactForm' visible='false'>
+      <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+    </b:widget>
+    <b:widget id='Stats1' locked='false' title='Stats' type='Stats' visible='false'>
+      <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+    </b:widget>
+    <b:widget id='HTML6' locked='false' title='Legacy Floating Contact' type='HTML' visible='false'>
+      <b:includable id='main'><span class='vh-legacy-hidden'/></b:includable>
+    </b:widget>
   </b:section>
-${footerAdScript}
 </main>
 
 <footer class='vh-footer'>
@@ -1567,7 +1860,7 @@ ${mobileDockMarkup}
             var href = link ? link.href : '#';
             var title = entry.title ? entry.title.$t : '';
             var thumb = entry.media$thumbnail ? entry.media$thumbnail.url.replace(/\\/s[0-9]+(-c)?\\//, '/w480-h270-p-k-no-nu/') : '';
-            var imgTag = thumb ? '<img src="' + thumb + '" alt="' + title.replace(/"/g, '&quot;') + '" loading="lazy"/>' : '';
+            var imgTag = thumb ? '<img src="' + thumb + '" alt="' + title.replace(/"/g, '&quot;') + '" loading="lazy" decoding="async"/>' : '';
             return '<article class="vh-card"><a class="vh-thumb" href="' + href + '">' + imgTag + '<div class="vh-thumb-scrim"></div></a><div class="vh-card-body"><h4 class="vh-card-title"><a href="' + href + '">' + title + '</a></h4></div></article>';
           }).join('');
         })
@@ -1575,7 +1868,16 @@ ${mobileDockMarkup}
     }
   }
 
-  // 7. Single Post Actions (Copy & Save)
+  // 7. Lazy-load inline post body images & iframes
+  ${config.seo.enableLazyLoading ? `var bodyMedia = document.querySelectorAll('.vh-post-body img, .vh-post-body iframe');
+  for (var i = 0; i < bodyMedia.length; i++) {
+    if (!bodyMedia[i].getAttribute('loading')) bodyMedia[i].setAttribute('loading', 'lazy');
+    if (bodyMedia[i].tagName === 'IMG' && !bodyMedia[i].getAttribute('decoding')) {
+      bodyMedia[i].setAttribute('decoding', 'async');
+    }
+  }` : ''}
+
+  // 8. Single Post Actions (Copy & Save)
   var copyBtn = document.getElementById('vhCopyLinkBtn');
   if (copyBtn) {
     copyBtn.addEventListener('click', function () {
@@ -1600,7 +1902,7 @@ ${mobileDockMarkup}
     });
   }
 
-  // 8. Scroll-to-Top
+  // 9. Scroll-to-Top
   var topBtn = document.getElementById('vhTopBtn');
   if (topBtn) {
     window.addEventListener('scroll', function () {
@@ -1613,6 +1915,8 @@ ${mobileDockMarkup}
 })();
 //]]>
 </script>
+${popunderXml}
+${socialBarXml}
 </body>
 </html>`;
 }
