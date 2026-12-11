@@ -1,0 +1,6 @@
+{
+  "name": "VelvetHub — Blogger Theme Studio",
+  "description": "Professional dark cinema and adult-portal Blogger XML theme studio with live desktop/mobile preview, 18+ age gate, and one-click XML export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
